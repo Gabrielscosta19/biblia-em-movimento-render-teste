@@ -1,0 +1,62 @@
+# Render Cachoeira (Blender Cycles CPU) — 5 s waterfall test
+# Scene version: v14 RECOMPOSED U-valley (camera (0,-118,18), 35mm, 38 mist puffs).
+# The old package (SHA 199e9907...) held the pre-recomposition scene and must NOT be uploaded.
+# Public-repo render test: is GitHub Actions rendering effectively unlimited
+# on a PUBLIC repo? (Private-repo free quota is ~2,000 Linux min/month.)
+# This workflow renders a frame range of the packed .blend with Cycles CPU
+# (8 samples + OIDN denoise) and encodes to MP4 IN-JOB — raw PNGs are never
+# uploaded (150 PNGs would exceed the 500 MB artifact storage cap).
+#
+# The .blend is split into 20 MB chunks (cena_cachoeira.blend.part-*)
+# because the GitHub web UI refuses single files over 25 MB and git push
+# refuses files over 100 MB. The job reassembles it with `cat`.
+name: Render Cachoeira (Blender Cycles CPU)
+on:
+  workflow_dispatch:
+    inputs:
+      start_frame:
+        description: "First frame to render"
+        required: true
+        default: "1"
+      frame_count:
+        description: "Number of frames to render"
+        required: true
+        default: "150"
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blender 4.0.2 (official tarball, has OIDN)
+        run: |
+          set -e
+          URL="https://download.blender.org/release/Blender4.0/blender-4.0.2-linux-x64.tar.xz"
+          MIRROR="https://ftp.nluug.nl/pub/graphics/blender/release/Blender4.0/blender-4.0.2-linux-x64.tar.xz"
+          if ! curl -fSL --retry 2 -o blender.tar.xz "$URL"; then
+            echo "download.blender.org failed, trying NLUUG mirror"
+            curl -fSL --retry 2 -o blender.tar.xz "$MIRROR"
+          fi
+          tar -xf blender.tar.xz
+          ./blender-4.0.2-linux-x64/blender --version
+      - name: Reassemble the packed .blend (split for the 25 MB web-upload limit)
+        run: |
+          cat cena_cachoeira.blend.part-* > cena_cachoeira.blend
+          ls -la cena_cachoeira.blend
+          echo "d00ad61cbaf3fdcc6e38e44f26ebf9cf25ea3d622da1389abe7174fa720f5f30  cena_cachoeira.blend" | sha256sum -c -
+      - name: Render frames (Cycles CPU, 8 samples + OIDN)
+        run: |
+          mkdir -p frames
+          START=${{ inputs.start_frame }}
+          END=$(( START + ${{ inputs.frame_count }} - 1 ))
+          ./blender-4.0.2-linux-x64/blender -b cena_cachoeira.blend --python render_anim.py -- $START $END frames 300
+      - name: Encode MP4 in-job (never upload raw PNGs)
+        run: |
+          ffmpeg -y -framerate 30 -start_number ${{ inputs.start_frame }} -i frames/frame_%04d.png -c:v libx264 -pix_fmt yuv420p -crf 20 -movflags +faststart cachoeira_5s.mp4
+          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 cachoeira_5s.mp4
+      - name: Upload MP4 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cachoeira-5s-f${{ inputs.start_frame }}-n${{ inputs.frame_count }}
+          path: cachoeira_5s.mp4
+          retention-days: 7
